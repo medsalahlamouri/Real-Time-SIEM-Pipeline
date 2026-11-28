@@ -170,7 +170,7 @@ Evolve the platform from detection to **detection and automated response**:
 ## Authors
 
 - **Mohamed Salah Lamouri** — [LinkedIn](https://www.linkedin.com/in/mohamedsalahlamouri)
-- **rimselmen123** — [GitHub](https://github.com/rimselmen123)
+- **Rayen Selmen** — [LinkedIn](https://www.linkedin.com/in/rayenselmen) · [GitHub](https://github.com/rimselmen123)
 
 ## License
 
