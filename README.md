@@ -147,13 +147,23 @@ realtime-siem-pipeline/
 
 ---
 
-## Limitations and roadmap
+## Roadmap
 
-- **Tumbling windows**: failures spread across a window boundary may not trigger an alert; sliding windows would cover this case at the cost of more state.
-- **Single Kafka broker**: single point of failure; in production, 3 brokers with RF = 3 and `min.insync.replicas = 2`.
-- **Single-node Elasticsearch**: to be completed with replicas and an ILM policy (index rotation).
-- **New detections**: port scans, URL enumeration, IP blocklists, geolocation.
-- **Automated response**: notification (e-mail, Slack) or IP blocking (fail2ban) on `high` alerts.
+### 1. High availability
+
+| Component | Current | Next step |
+|---|---|---|
+| Kafka | 1 broker | 3-broker cluster, replication factor 3, `min.insync.replicas = 2`: the pipeline keeps running and loses no message if a broker goes down |
+| Elasticsearch | 1 node | Multi-node cluster with index replicas and an ILM policy (daily index rotation, automatic deletion of old indices) |
+
+### 2. Detection and automated response (SOAR)
+
+Evolve the platform from detection to **detection and automated response**:
+
+- **Notifications**: send `high` alerts to the security team (e-mail, Slack).
+- **Automated blocking**: block the attacking IP address on the monitored server (fail2ban / firewall rule).
+- **New detection rules**: port scans, URL enumeration, IP blocklists, geolocation of logins.
+- **Sliding windows**: detect attacks that span two time windows.
 
 ---
 

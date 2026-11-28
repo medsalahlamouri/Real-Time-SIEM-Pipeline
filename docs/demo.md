@@ -183,7 +183,7 @@ http://localhost:4040, **Structured Streaming** tab: the 3 Kafka partitions are 
 | Are the windows sliding? | No, they are tumbling: failures split over two windows may not trigger an alert. Sliding windows would cover this case at the cost of more state. |
 | Why is an alert printed several times? | `update` mode: the alert is updated when the counter grows. In storage, it is the same row (stable `alert_id`). |
 | How is quality ensured? | 19 rule unit tests, an end-to-end test (`tests/verify-pipeline.sh`) and GitHub Actions continuous integration. |
-| What are the current weak points? | Kafka has a single broker (RF = 1): production would need 3. Elastic security is disabled in the demonstration configuration (see [security.md](security.md)). |
+| What are the next steps? | High availability (3-broker Kafka cluster, multi-node Elasticsearch) and automated response to alerts (notifications, IP blocking): see the roadmap in the [README](../README.md#roadmap). |
 
 ---
 
