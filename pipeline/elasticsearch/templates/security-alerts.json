@@ -1,0 +1,31 @@
+{
+  "index_patterns": ["security-alerts*"],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0
+    },
+    "mappings": {
+      "dynamic": "true",
+      "properties": {
+        "alert_id":     { "type": "keyword" },
+        "alert_time":   { "type": "date" },
+        "rule":         { "type": "keyword" },
+        "host":         { "type": "keyword" },
+        "target":       { "type": "keyword" },
+        "event_count":  { "type": "integer" },
+        "window_start": { "type": "date" },
+        "window_end":   { "type": "date" },
+        "severity":     { "type": "keyword" },
+        "description":  { "type": "text" },
+        "last_updated": { "type": "date" },
+        "usernames":    { "type": "keyword" },
+        "source_ips":   { "type": "ip", "ignore_malformed": true }
+      }
+    }
+  },
+  "_meta": {
+    "description": "Alerts produced by the Spark detection rules"
+  }
+}

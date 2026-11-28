@@ -1,0 +1,64 @@
+# Continuous integration: checks the project on every push and pull request
+#   1. validation : syntax of docker-compose, shell scripts and JSON files
+#   2. tests      : unit tests of the Spark job (detection rules)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validation:
+    name: File validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: docker-compose.yml
+        run: docker compose config -q
+
+      - name: Shell scripts (syntax + shellcheck)
+        run: |
+          for f in $(git ls-files '*.sh'); do
+            sh -n "$f"
+            shellcheck -S error "$f"
+          done
+
+      - name: JSON and NDJSON files
+        run: |
+          for f in $(git ls-files '*.json'); do python3 -m json.tool "$f" > /dev/null; done
+          python3 -c "import json,sys; [json.loads(l) for l in open('pipeline/kibana/dashboard.ndjson', encoding='utf-8') if l.strip()]"
+
+      - name: Unix line endings (LF)
+        run: |
+          if git ls-files --eol | grep -v '\.ps1$' | grep 'w/crlf'; then
+            echo "CRLF files detected"; exit 1
+          fi
+
+  tests:
+    name: Unit tests (PySpark)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Tests
+        run: python -m unittest discover -s tests -v

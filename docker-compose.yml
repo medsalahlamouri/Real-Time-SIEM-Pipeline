@@ -1,0 +1,483 @@
+# =====================================================================
+#  Real-Time SIEM Pipeline — real-time intrusion detection on a
+#  distributed Big Data architecture
+#
+#  10 permanent services:
+#    Logstash (1) → Kafka (1) → Spark (3) → Cassandra (3) + Elasticsearch (1) → Kibana (1)
+#
+#  + 1 containerised Linux server (monitored log source):
+#    ubuntu-srv (SSH + Nginx + Filebeat → Logstash)
+#
+#  4 initialisation jobs (run once, then exit):
+#    kafka-init, cassandra-init, elasticsearch-init, kibana-init
+#
+#  Optional services (profiles, not started by a plain "up"):
+#    attacker   ("demo" profile): SSH and HTTP attacks against ubuntu-srv
+#    detection  ("auto" profile): Spark job started and restarted automatically
+#
+#  Start                    :  docker compose up -d --build
+#  Detection (interactive)  :  docker compose exec spark-master /opt/spark/bin/spark-submit /opt/spark/app/detection.py
+#  Detection (supervised)   :  docker compose --profile auto up -d
+#  Attacks                  :  docker compose run --rm attacker
+#
+#  Every port published on the host listens on 127.0.0.1 only.
+# =====================================================================
+
+name: ${COMPOSE_PROJECT_NAME:-siem-pipeline}
+
+# Private project network. Compose names it "siem-pipeline_bigdata-net":
+# no conflict with the network of another Docker project on the host.
+networks:
+  bigdata-net:
+    driver: bridge
+
+volumes:
+  kafka-data:
+  cassandra1-data:
+  cassandra2-data:
+  cassandra3-data:
+  es-data:
+  spark-checkpoint:
+
+services:
+
+  # ===================================================================
+  # 0. SOURCE — Containerised Linux server (monitored host)
+  #    SSH (host port 2222) and Nginx (host port 8090): targets of the
+  #    simulated attacks. Filebeat ships auth.log and the Nginx logs to
+  #    Logstash over the Docker network.
+  # ===================================================================
+  ubuntu-srv:
+    build:
+      context: ./simulation/ubuntu-srv
+      args:
+        ELASTIC_VERSION: ${ELASTIC_VERSION}
+    image: siem-pipeline/ubuntu-srv:${ELASTIC_VERSION}
+    hostname: ubuntu-srv
+    environment:
+      TZ: ${TZ_SOURCES}
+      LOGSTASH_HOST: logstash:5044
+      SRV_USER: ${SRV_USER}
+      SRV_PASSWORD: ${SRV_PASSWORD}
+    ports:
+      - "127.0.0.1:2222:22"   # SSH
+      - "127.0.0.1:8090:80"   # Nginx
+    mem_limit: ${SRV_MEM_LIMIT}
+    depends_on:
+      logstash:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "supervisorctl status >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks: [bigdata-net]
+    restart: unless-stopped
+
+  # Attacker machine ("demo" profile: not started by "up")
+  #   docker compose run --rm attacker [all|web|bruteforce|success]
+  attacker:
+    build: ./simulation/attacker
+    image: siem-pipeline/attacker:1.0
+    hostname: attacker
+    profiles: [demo]
+    environment:
+      TARGET: ubuntu-srv
+      SRV_USER: ${SRV_USER}
+      SRV_PASSWORD: ${SRV_PASSWORD}
+    depends_on:
+      ubuntu-srv:
+        condition: service_healthy
+    networks: [bigdata-net]
+    restart: "no"
+
+  # ===================================================================
+  # 1. INGESTION — Logstash (single container)
+  #    Receives Filebeat on 5044 (Docker network only), normalises,
+  #    publishes to Kafka
+  # ===================================================================
+  logstash:
+    build:
+      context: ./pipeline/logstash
+      args:
+        ELASTIC_VERSION: ${ELASTIC_VERSION}
+    image: siem-pipeline/logstash:${ELASTIC_VERSION}
+    hostname: logstash
+    environment:
+      LS_JAVA_OPTS: "-Xms${LOGSTASH_HEAP} -Xmx${LOGSTASH_HEAP}"
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC}
+      TZ_SOURCES: ${TZ_SOURCES}
+    mem_limit: ${LOGSTASH_MEM_LIMIT}
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9600 >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    networks: [bigdata-net]
+    restart: unless-stopped
+
+  # ===================================================================
+  # 2. TRANSPORT — Kafka (1-broker cluster, KRaft mode without ZooKeeper)
+  # ===================================================================
+  kafka:
+    image: apache/kafka:${KAFKA_VERSION}
+    hostname: kafka
+    environment:
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID}
+      KAFKA_NODE_ID: 1
+      # The same node plays both roles: broker (data) and controller (metadata)
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      # Single broker: replication factor 1 for internal topics
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Topics are created explicitly by kafka-init (3 partitions)
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_PARTITIONS: ${KAFKA_PARTITIONS}
+      # Message retention: 7 days
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xms${KAFKA_HEAP} -Xmx${KAFKA_HEAP}"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+      # Test scripts (event injection without going through ubuntu-srv)
+      - ./tests:/tests:ro
+    mem_limit: ${KAFKA_MEM_LIMIT}
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    networks: [bigdata-net]
+    restart: unless-stopped
+
+  # Initialisation job: creation of the security-logs topic (3 partitions)
+  kafka-init:
+    image: apache/kafka:${KAFKA_VERSION}
+    entrypoint: ["/bin/sh", "/scripts/create-topics.sh"]
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC}
+      KAFKA_PARTITIONS: ${KAFKA_PARTITIONS}
+    volumes:
+      - ./pipeline/kafka/create-topics.sh:/scripts/create-topics.sh:ro
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks: [bigdata-net]
+    restart: "no"
+
+  # ===================================================================
+  # 3. PROCESSING — Spark Standalone (3-node cluster)
+  #    spark-master : resource manager + driver (detection.py)
+  #    spark-worker1, spark-worker2 : task execution
+  # ===================================================================
+  spark-master:
+    build:
+      context: ./pipeline/spark
+      args:
+        SPARK_IMAGE_TAG: ${SPARK_IMAGE_TAG}
+        SPARK_VERSION: ${SPARK_VERSION}
+        SCALA_BINARY_VERSION: ${SCALA_BINARY_VERSION}
+        KAFKA_CLIENTS_VERSION: ${KAFKA_CLIENTS_VERSION}
+        COMMONS_POOL2_VERSION: ${COMMONS_POOL2_VERSION}
+        CASSANDRA_CONNECTOR_VERSION: ${CASSANDRA_CONNECTOR_VERSION}
+        ES_SPARK_VERSION: ${ELASTIC_VERSION}
+    image: siem-pipeline/spark:${SPARK_VERSION}
+    hostname: spark-master
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.master.Master
+      - --host
+      - spark-master
+      - --port
+      - "7077"
+      - --webui-port
+      - "8080"
+    environment: &spark-env
+      PYSPARK_PYTHON: python3
+      SPARK_DAEMON_MEMORY: ${SPARK_DAEMON_MEMORY}
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC}
+      ES_NODES: elasticsearch
+      CHECKPOINT_DIR: /opt/spark/checkpoint
+      SPARK_MASTER_UI: http://spark-master:8080
+    ports:
+      - "127.0.0.1:8080:8080"   # master web UI (registered workers)
+      - "127.0.0.1:4040:4040"   # driver web UI (micro-batches, tasks)
+    volumes:
+      - ./pipeline/spark/app:/opt/spark/app:ro
+      - spark-checkpoint:/opt/spark/checkpoint
+      # Rule unit tests (run inside this container)
+      - ./tests:/opt/spark/tests:ro
+    mem_limit: ${SPARK_MASTER_MEM_LIMIT}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks: [bigdata-net]
+    restart: unless-stopped
+
+  spark-worker1:
+    # Image built by spark-master: do not look for it on Docker Hub
+    image: siem-pipeline/spark:${SPARK_VERSION}
+    pull_policy: never
+    hostname: spark-worker1
+    command: &spark-worker-command
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.worker.Worker
+      - --cores
+      - "${SPARK_WORKER_CORES}"
+      - --memory
+      - "${SPARK_WORKER_MEMORY}"
+      - --work-dir
+      - /opt/spark/work
+      - --webui-port
+      - "8081"
+      - spark://spark-master:7077
+    environment: &spark-worker-env
+      PYSPARK_PYTHON: python3
+      SPARK_DAEMON_MEMORY: ${SPARK_DAEMON_MEMORY}
+    ports:
+      - "127.0.0.1:8081:8081"
+    volumes:
+      # The checkpoint must be shared: the driver writes the offsets there,
+      # the executors write the aggregation state (state store)
+      - spark-checkpoint:/opt/spark/checkpoint
+    mem_limit: ${SPARK_WORKER_MEM_LIMIT}
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    healthcheck: &spark-worker-healthcheck
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks: [bigdata-net]
+    restart: unless-stopped
+
+  spark-worker2:
+    image: siem-pipeline/spark:${SPARK_VERSION}
+    pull_policy: never
+    hostname: spark-worker2
+    command: *spark-worker-command
+    environment: *spark-worker-env
+    ports:
+      - "127.0.0.1:8082:8081"
+    volumes:
+      - spark-checkpoint:/opt/spark/checkpoint
+    mem_limit: ${SPARK_WORKER_MEM_LIMIT}
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    healthcheck: *spark-worker-healthcheck
+    networks: [bigdata-net]
+    restart: unless-stopped
+
+  # Detection job started automatically ("auto" profile)
+  #   docker compose --profile auto up -d        → starts the job
+  #   docker compose logs -f detection           → live alerts
+  # The job waits until the whole pipeline is ready and restarts by
+  # itself after a failure (resumes from the last checkpoint offset).
+  # Do not run the interactive job (docker compose exec) at the same time:
+  # detection.py refuses to start when another job is already running.
+  detection:
+    image: siem-pipeline/spark:${SPARK_VERSION}
+    pull_policy: never
+    hostname: spark-driver
+    profiles: [auto]
+    command:
+      - /opt/spark/bin/spark-submit
+      - --conf
+      - spark.driver.host=spark-driver
+      - /opt/spark/app/detection.py
+    environment:
+      <<: *spark-env
+      DRIVER_UI_URL: http://localhost:4041
+    ports:
+      - "127.0.0.1:4041:4040"   # driver web UI in supervised mode
+    volumes:
+      - ./pipeline/spark/app:/opt/spark/app:ro
+      - spark-checkpoint:/opt/spark/checkpoint
+    mem_limit: ${SPARK_DRIVER_MEM_LIMIT}
+    depends_on:
+      spark-worker1:
+        condition: service_healthy
+      spark-worker2:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      cassandra-init:
+        condition: service_completed_successfully
+      elasticsearch-init:
+        condition: service_completed_successfully
+    networks: [bigdata-net]
+    restart: unless-stopped
+
+  # ===================================================================
+  # 4a. PRIMARY STORAGE — Cassandra (3-node cluster, RF = 3)
+  #     Sequential start: two nodes must not join the ring at the
+  #     same time.
+  # ===================================================================
+  cassandra1:
+    image: cassandra:${CASSANDRA_VERSION}
+    hostname: cassandra1
+    environment: &cassandra-env
+      CASSANDRA_CLUSTER_NAME: SecurityLogsCluster
+      CASSANDRA_SEEDS: cassandra1
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      CASSANDRA_DC: datacenter1
+      CASSANDRA_RACK: rack1
+      MAX_HEAP_SIZE: ${CASSANDRA_MAX_HEAP}
+      HEAP_NEWSIZE: ${CASSANDRA_HEAP_NEWSIZE}
+    volumes:
+      - cassandra1-data:/var/lib/cassandra
+    mem_limit: ${CASSANDRA_MEM_LIMIT}
+    healthcheck: &cassandra-healthcheck
+      test: ["CMD-SHELL", "cqlsh -e 'DESCRIBE KEYSPACES' >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+    networks: [bigdata-net]
+    restart: unless-stopped
+
+  cassandra2:
+    image: cassandra:${CASSANDRA_VERSION}
+    hostname: cassandra2
+    environment: *cassandra-env
+    volumes:
+      - cassandra2-data:/var/lib/cassandra
+    mem_limit: ${CASSANDRA_MEM_LIMIT}
+    healthcheck: *cassandra-healthcheck
+    depends_on:
+      cassandra1:
+        condition: service_healthy
+    networks: [bigdata-net]
+    restart: unless-stopped
+
+  cassandra3:
+    image: cassandra:${CASSANDRA_VERSION}
+    hostname: cassandra3
+    environment: *cassandra-env
+    volumes:
+      - cassandra3-data:/var/lib/cassandra
+    mem_limit: ${CASSANDRA_MEM_LIMIT}
+    healthcheck: *cassandra-healthcheck
+    depends_on:
+      cassandra2:
+        condition: service_healthy
+    networks: [bigdata-net]
+    restart: unless-stopped
+
+  # Initialisation job: security keyspace (RF = 3) + tables
+  cassandra-init:
+    image: cassandra:${CASSANDRA_VERSION}
+    entrypoint: ["cqlsh", "cassandra1", "-f", "/init/init.cql"]
+    volumes:
+      - ./pipeline/cassandra/init.cql:/init/init.cql:ro
+    depends_on:
+      cassandra3:
+        condition: service_healthy
+    networks: [bigdata-net]
+    restart: "no"
+
+  # ===================================================================
+  # 4b. INDEXING — Elasticsearch (1-node cluster)
+  # ===================================================================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION}
+    hostname: elasticsearch
+    environment:
+      discovery.type: single-node
+      cluster.name: security-logs-es
+      # Security disabled: acceptable in an isolated environment only
+      xpack.security.enabled: "false"
+      # Prevents read-only mode when the host disk is almost full
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+      ES_JAVA_OPTS: "-Xms${ES_HEAP} -Xmx${ES_HEAP}"
+    ports:
+      - "127.0.0.1:9200:9200"   # local access only (diagnostics with curl)
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    mem_limit: ${ES_MEM_LIMIT}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+    networks: [bigdata-net]
+    restart: unless-stopped
+
+  # Initialisation job: index templates (field mapping)
+  elasticsearch-init:
+    image: curlimages/curl:8.10.1
+    entrypoint: ["/bin/sh", "/init/init.sh"]
+    environment:
+      ES_URL: http://elasticsearch:9200
+    volumes:
+      - ./pipeline/elasticsearch/init.sh:/init/init.sh:ro
+      - ./pipeline/elasticsearch/templates:/init/templates:ro
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks: [bigdata-net]
+    restart: "no"
+
+  # ===================================================================
+  # 5. VISUALISATION — Kibana (single container)
+  # ===================================================================
+  kibana:
+    image: docker.elastic.co/kibana/kibana:${ELASTIC_VERSION}
+    hostname: kibana
+    environment:
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+      SERVER_NAME: kibana
+      TELEMETRY_OPTIN: "false"
+    ports:
+      - "127.0.0.1:5601:5601"
+    mem_limit: ${KIBANA_MEM_LIMIT}
+    depends_on:
+      elasticsearch-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:5601/api/status | grep -q '\"level\":\"available\"' || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 30
+      start_period: 90s
+    networks: [bigdata-net]
+    restart: unless-stopped
+
+  # Initialisation job: data views, saved searches and Kibana dashboard
+  kibana-init:
+    image: curlimages/curl:8.10.1
+    entrypoint: ["/bin/sh", "/init/init.sh"]
+    environment:
+      KIBANA_URL: http://kibana:5601
+    volumes:
+      - ./pipeline/kibana/init.sh:/init/init.sh:ro
+      - ./pipeline/kibana/dashboard.ndjson:/init/dashboard.ndjson:ro
+    depends_on:
+      kibana:
+        condition: service_healthy
+    networks: [bigdata-net]
+    restart: "no"

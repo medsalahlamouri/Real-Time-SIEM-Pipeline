@@ -1,0 +1,3 @@
+# Dependencies to run the unit tests outside Docker (Java 17 required).
+# Same version as the project Spark cluster.
+pyspark==3.5.3

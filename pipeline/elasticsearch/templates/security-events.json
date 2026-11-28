@@ -1,0 +1,32 @@
+{
+  "index_patterns": ["security-events*"],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0
+    },
+    "mappings": {
+      "dynamic": "true",
+      "properties": {
+        "event_id":        { "type": "keyword" },
+        "timestamp":       { "type": "date" },
+        "host":            { "type": "keyword" },
+        "source":          { "type": "keyword" },
+        "service":         { "type": "keyword" },
+        "category":        { "type": "keyword" },
+        "event_type":      { "type": "keyword" },
+        "username":        { "type": "keyword" },
+        "source_ip":       { "type": "ip", "ignore_malformed": true },
+        "http_status":     { "type": "integer" },
+        "message":         { "type": "text" },
+        "severity":        { "type": "keyword" },
+        "kafka_partition": { "type": "integer" },
+        "kafka_offset":    { "type": "long" }
+      }
+    }
+  },
+  "_meta": {
+    "description": "Normalised security events (written by Spark)"
+  }
+}

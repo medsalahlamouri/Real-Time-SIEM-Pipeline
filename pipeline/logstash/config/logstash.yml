@@ -1,0 +1,13 @@
+# Logstash general configuration
+http.host: "0.0.0.0"
+
+# X-Pack monitoring disabled (Elastic security is not enabled in this environment)
+xpack.monitoring.enabled: false
+
+# Fields follow the project common schema (timestamp, source, host, ...)
+# rather than Elastic ECS: see docs/architecture.md.
+pipeline.ecs_compatibility: disabled
+
+# Single pipeline, batches of 125 events
+pipeline.batch.size: 125
+pipeline.batch.delay: 50

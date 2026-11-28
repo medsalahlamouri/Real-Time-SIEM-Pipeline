@@ -1,0 +1,19 @@
+# Filebeat on ubuntu-srv: SSH and Nginx logs → Logstash
+# Logstash identifies the log type from the file path.
+
+filebeat.inputs:
+  - type: filestream
+    id: ssh-auth
+    paths: [/var/log/auth.log]
+  - type: filestream
+    id: nginx-access
+    paths: [/var/log/nginx/access.log]
+  - type: filestream
+    id: nginx-error
+    paths: [/var/log/nginx/error.log]
+
+output.logstash:
+  hosts: ["${LOGSTASH_HOST:logstash:5044}"]
+
+logging.level: info
+logging.metrics.enabled: false

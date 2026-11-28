@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Spark run locally (unit tests)
+spark-warehouse/
+metastore_db/
+derby.log
+tests/.tmp/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local, unshared files
+.env.local
+*.log
