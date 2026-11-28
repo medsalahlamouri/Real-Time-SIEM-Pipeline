@@ -29,8 +29,8 @@ Then run `wsl --shutdown` in PowerShell and restart Docker Desktop.
 ## Start-up
 
 ```bash
-git clone https://github.com/medsalahlamouri/realtime-siem-pipeline.git
-cd realtime-siem-pipeline
+git clone https://github.com/medsalahlamouri/Real-Time-SIEM-Pipeline.git
+cd Real-Time-SIEM-Pipeline
 
 # 1. Build and start (10 to 15 min on the first run, 2 to 3 min afterwards)
 docker compose up -d --build

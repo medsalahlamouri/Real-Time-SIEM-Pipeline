@@ -14,7 +14,7 @@ All CQL queries use `toDate(now())` (today's date in UTC): no date needs to be c
 ## 1. Preparation
 
 ```bash
-cd realtime-siem-pipeline
+cd Real-Time-SIEM-Pipeline
 docker compose up -d --build
 docker compose ps -a
 ```

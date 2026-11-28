@@ -2,7 +2,7 @@
 
 **Real-time intrusion detection on a distributed Big Data architecture**
 
-[![CI](https://github.com/medsalahlamouri/realtime-siem-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/medsalahlamouri/realtime-siem-pipeline/actions/workflows/ci.yml)
+[![CI](https://github.com/medsalahlamouri/Real-Time-SIEM-Pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/medsalahlamouri/Real-Time-SIEM-Pipeline/actions/workflows/ci.yml)
 ![Docker Compose](https://img.shields.io/badge/Docker%20Compose-v2-2496ED?logo=docker&logoColor=white)
 ![Spark](https://img.shields.io/badge/Spark-3.5.3-E25A1C?logo=apachespark&logoColor=white)
 ![Kafka](https://img.shields.io/badge/Kafka-3.8.0%20KRaft-231F20?logo=apachekafka&logoColor=white)
@@ -79,8 +79,8 @@ How they work (windows, watermark, `update` mode, no double counting): **[docs/d
 **Prerequisites**: Docker Engine or Docker Desktop with Compose v2, 16 GB of RAM (12 GB allocated to Docker), 15 GB of disk space.
 
 ```bash
-git clone https://github.com/medsalahlamouri/realtime-siem-pipeline.git
-cd realtime-siem-pipeline
+git clone https://github.com/medsalahlamouri/Real-Time-SIEM-Pipeline.git
+cd Real-Time-SIEM-Pipeline
 
 # 1. Build and start the platform (10 to 15 min on the first run)
 docker compose up -d --build
@@ -110,7 +110,7 @@ The detection job can also run as a supervised service (`docker compose --profil
 ## Repository structure
 
 ```
-realtime-siem-pipeline/
+Real-Time-SIEM-Pipeline/
 ├── docker-compose.yml        # orchestration: 11 services, 4 init jobs, 2 optional services
 ├── .env                      # versions, ports and memory budget in one place
 │
